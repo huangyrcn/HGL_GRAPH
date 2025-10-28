@@ -4,3 +4,4 @@ package-lock.json
 package.json
 models/__pycache__/
 *.pyc
+outputs/*

@@ -1,0 +1,27 @@
+defaults:
+  - model: gin
+  - dataset: Letter_high
+  - _self_
+
+# 运行参数
+gpu_id: 1
+seed: 42
+do_pretrain: true
+do_eval: true
+
+# GRACE 预训练（通用）
+pretrain_epochs: 1000
+patience: 20
+batch_size: 32
+learning_rate: 0.001
+weight_decay: 0.0
+drop_edge_rate: 0.2
+drop_feature_rate: 0.1
+tau: 0.5
+
+# Few-shot 评估（通用）
+num_episodes: 200
+adaptation_steps: 10
+lr_finetune: 0.01
+K_shot: 5
+query_size: 10

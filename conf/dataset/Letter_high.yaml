@@ -1,0 +1,6 @@
+# @package _global_
+
+dataset_name: Letter_high
+pretrain_epochs: 500
+patience: 100
+

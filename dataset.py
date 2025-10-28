@@ -2,183 +2,203 @@ import json
 import torch
 import numpy as np
 import pickle as pkl
+import torch.nn.functional as F
+from numpy.random import RandomState
 from collections import defaultdict
+from torch_geometric.data import Data
 
 
 class Dataset:
     def __init__(self, name, args):
         self.dataset_name = name
         self.args = args
-        self.train_graphs = []
-        self.test_graphs = []
+        self.tagset = None
 
         all_graphs, label_dict, tagset = load_data(self.dataset_name, True)
         self.tagset = tagset
 
-        with open(f"datasets/{args.dataset_name}/train_test_classes.json") as f:
+        with open("datasets/{}/train_test_classes.json".format(args.dataset_name), "r") as f:
             all_class_splits = json.load(f)
             self.train_classes = all_class_splits["train"]
             self.test_classes = all_class_splits["test"]
 
         train_classes_mapping = {cl: i for i, cl in enumerate(self.train_classes)}
         test_classes_mapping = {cl: i for i, cl in enumerate(self.test_classes)}
+
         self.train_classes_num = len(train_classes_mapping)
         self.test_classes_num = len(test_classes_mapping)
 
+        train_graphs = []
+        test_graphs = []
         for g in all_graphs:
-            if g.label in self.train_classes:
-                g.label = train_classes_mapping[int(g.label)]
-                self.train_graphs.append(g)
-            if g.label in self.test_classes:
-                g.label = test_classes_mapping[int(g.label)]
-                self.test_graphs.append(g)
+            orig_label = int(g.y.item())
+            if orig_label in self.train_classes:
+                new_label = train_classes_mapping[orig_label]
+                g.y = torch.tensor([new_label], dtype=torch.long)
+                train_graphs.append(g)
+            elif orig_label in self.test_classes:
+                new_label = test_classes_mapping[orig_label]
+                g.y = torch.tensor([new_label], dtype=torch.long)
+                test_graphs.append(g)
 
-        np.random.shuffle(self.train_graphs)
-        np.random.shuffle(self.test_graphs)
-
+        np.random.shuffle(train_graphs)
         self.train_tasks = defaultdict(list)
-        for graph in self.train_graphs:
-            self.train_tasks[graph.label].append(graph)
+        for g in train_graphs:
+            self.train_tasks[int(g.y.item())].append(g)
+        self.train_graphs = train_graphs
 
+        np.random.shuffle(test_graphs)
         self.test_tasks = defaultdict(list)
-        for graph in self.test_graphs:
-            self.test_tasks[graph.label].append(graph)
+        for g in test_graphs:
+            self.test_tasks[int(g.y.item())].append(g)
+        self.test_graphs = test_graphs
 
-        self.test_episodes = []
-        self._generate_test_episodes()
+        # Generate all evaluation tasks
+        self.eval_tasks = []
+        query_data = []
+        for label in range(self.test_classes_num):
+            for g in self.test_tasks[label][self.args.K_shot:]:
+                query_data.append((g, label))
 
-    def _generate_test_episodes(self):
-        """预生成测试任务"""
-        test_class_list = list(range(self.test_classes_num))
+        rd = RandomState(0)
+        rd.shuffle(query_data)
 
-        # 检查数据充足性
-        for c in test_class_list:
-            if len(self.test_tasks[c]) < self.args.K_shot:
-                raise ValueError(f"Class {c} 样本数不足 K_shot={self.args.K_shot}")
+        # N_way 使用所有测试类别
+        num_tasks = len(query_data) // (self.test_classes_num * self.args.query_size)
+        for task_idx in range(num_tasks):
+            support_graphs = []
+            support_labels = []
+            query_batch = []
+            query_labels = []
 
-        # 构建query pool
-        query_pools = {c: list(self.test_tasks[c])[self.args.K_shot:] for c in test_class_list}
-        min_query = min(len(query_pools[c]) for c in test_class_list)
-        max_episodes = min_query // self.args.query_size if min_query >= self.args.query_size else 0
+            for label in range(self.test_classes_num):
+                support_graphs.extend(self.test_tasks[label][:self.args.K_shot])
+                support_labels.extend([label] * self.args.K_shot)
 
-        print(f"\n{'='*60}\n预生成测试任务:")
-        for c in test_class_list:
-            print(f"  Class {c}: support={self.args.K_shot}, query={len(query_pools[c])}")
-        print(f"  Episodes: {max_episodes}\n{'='*60}\n")
+            # 从打乱的 query_data 中取出这个 task 的数据
+            start = task_idx * self.test_classes_num * self.args.query_size
+            end = start + self.test_classes_num * self.args.query_size
+            for g, label in query_data[start:end]:
+                query_batch.append(g)
+                query_labels.append(label)
 
-        if max_episodes == 0:
-            print("警告: 数据不足，无法生成episode")
-            return
-
-        # 生成episodes
-        for ep in range(max_episodes):
-            task = {'support_graphs': [], 'support_labels': [],
-                   'query_graphs': [], 'query_labels': []}
-
-            for c in test_class_list:
-                # Support set
-                for g in list(self.test_tasks[c])[:self.args.K_shot]:
-                    task['support_graphs'].append(g)
-                    task['support_labels'].append(c)
-                # Query set
-                start = ep * self.args.query_size
-                for g in query_pools[c][start:start + self.args.query_size]:
-                    task['query_graphs'].append(g)
-                    task['query_labels'].append(c)
-
-            self.test_episodes.append(task)
-
-
-class Graph:
-    def __init__(self, label):
-        self.label = label
-        self.node_features = None
-        self.edge_mat = None
+            self.eval_tasks.append({
+                'support_graphs': support_graphs,
+                'support_labels': support_labels,
+                'query_graphs': query_batch,
+                'query_labels': query_labels
+            })
 
 
 def load_data(dataset, degree_as_tag):
     print('loading data')
 
     if dataset in ['Letter_high', 'ENZYMES', 'Reddit', 'TRIANGLES']:
-        g_list = []
+        data_list = []
         label_dict = {}
         feat_dict = {}
 
-        with open(f'datasets/{dataset}/{dataset}.txt') as f:
+        with open('datasets/%s/%s.txt' % (dataset, dataset), 'r') as f:
             n_g = int(f.readline().strip())
             for i in range(n_g):
                 row = f.readline().strip().split()
                 n, l = [int(w) for w in row]
-                if l not in label_dict:
+                if not l in label_dict:
                     label_dict[l] = len(label_dict)
 
-                node_tags = []
                 edges = []
+                node_tags = []
                 for j in range(n):
                     row = f.readline().strip().split()
                     tmp = int(row[1]) + 2
                     row = [int(w) for w in row[:tmp]]
-                    if row[0] not in feat_dict:
+                    if not row[0] in feat_dict:
                         feat_dict[row[0]] = len(feat_dict)
                     node_tags.append(feat_dict[row[0]])
+
                     for k in range(2, len(row)):
                         edges.append([j, row[k]])
 
-                # 双向边
-                edges.extend([[j, i] for i, j in edges])
-
-                graph = Graph(l)
-                graph.edge_mat = torch.LongTensor(edges).transpose(0, 1) if edges else torch.zeros((2, 0), dtype=torch.long)
-                graph.node_tags = node_tags
-                g_list.append(graph)
+                data_list.append((edges, node_tags, l, n))
 
         if degree_as_tag:
-            for graph in g_list:
-                degree_count = torch.zeros(len(graph.node_tags), dtype=torch.long)
-                if graph.edge_mat.shape[1] > 0:
-                    for node in graph.edge_mat[0]:
-                        degree_count[node] += 1
-                graph.node_tags = degree_count.tolist()
+            # Recalculate node_tags based on degree
+            for idx, (edges, node_tags, l, n) in enumerate(data_list):
+                degrees = [0] * n
+                for i, j in edges:
+                    degrees[i] += 1
+                    degrees[j] += 1
+                data_list[idx] = (edges, degrees, l, n)
 
+        # Build tagset
         tagset = set()
-        for graph in g_list:
-            tagset = tagset.union(set(graph.node_tags))
-
-        tagset = list(tagset)
+        for edges, node_tags, l, n in data_list:
+            tagset.update(node_tags)
+        tagset = sorted(list(tagset))
         tag2index = {tag: i for i, tag in enumerate(tagset)}
 
-        for graph in g_list:
-            graph.node_features = torch.zeros(len(graph.node_tags), len(tagset))
-            graph.node_features[range(len(graph.node_tags)), [tag2index[tag] for tag in graph.node_tags]] = 1
+        # Convert to PyG Data
+        pyg_list = []
+        for edges, node_tags, l, n in data_list:
+            edge_index = torch.tensor([[e[0] for e in edges] + [e[1] for e in edges],
+                                      [e[1] for e in edges] + [e[0] for e in edges]], dtype=torch.long)
+            x = torch.zeros(n, len(tagset))
+            x[range(n), [tag2index[tag] for tag in node_tags]] = 1
 
-        print(f'# classes: {len(label_dict)}')
-        print(f'# max node tag: {len(tagset)}')
-        print(f'# data: {len(g_list)}\n')
+            data = Data(x=x, edge_index=edge_index, y=torch.tensor([l], dtype=torch.long))
+            pyg_list.append(data)
 
-        return g_list, label_dict, tagset
+        print('# classes: %d' % len(label_dict))
+        print('# maximum node tag: %d' % len(tagset))
+        print("# data: %d" % len(pyg_list), "\n")
+
+        return pyg_list, label_dict, tagset
 
     elif dataset in ['R52', 'COIL']:
-        node_attribures = pkl.load(open(f'datasets/{dataset}/{dataset}_node_attributes.pickle', 'rb'))
-        train_set = pkl.load(open(f'datasets/{dataset}/{dataset}_train_set.pickle', 'rb'))
-        val_set = pkl.load(open(f'datasets/{dataset}/{dataset}_val_set.pickle', 'rb'))
-        test_set = pkl.load(open(f'datasets/{dataset}/{dataset}_test_set.pickle', 'rb'))
+        print(dataset)
+        node_attribures = pkl.load(open('datasets/{}/{}_node_attributes.pickle'.format(dataset, dataset), 'rb'))
+        train_set = pkl.load(open('datasets/{}/{}_train_set.pickle'.format(dataset, dataset), 'rb'))
+        val_set = pkl.load(open('datasets/{}/{}_val_set.pickle'.format(dataset, dataset), 'rb'))
+        test_set = pkl.load(open('datasets/{}/{}_test_set.pickle'.format(dataset, dataset), 'rb'))
 
-        g_list = []
+        pyg_list = []
         for sets in [train_set, val_set, test_set]:
-            for label, graphs in sets['label2graphs'].items():
+            graph2nodes = sets["graph2nodes"]
+            graph2edges = sets['graph2edges']
+            label2graphs = sets['label2graphs']
+            for label, graphs in label2graphs.items():
                 for graph_id in graphs:
-                    node_mapping = {node: i for i, node in enumerate(sets["graph2nodes"][graph_id])}
+                    node_mapping = {}
+                    for node in graph2nodes[graph_id]:
+                        node_mapping[node] = len(node_mapping)
 
-                    edges = [[node_mapping[e[0]], node_mapping[e[1]]] for e in sets['graph2edges'][graph_id]]
-                    edges.extend([[j, i] for i, j in edges])
+                    edges = [[node_mapping[e[0]], node_mapping[e[1]]] for e in graph2edges[graph_id]]
+                    edge_index = torch.tensor([[e[0] for e in edges] + [e[1] for e in edges],
+                                              [e[1] for e in edges] + [e[0] for e in edges]], dtype=torch.long)
 
-                    graph = Graph(label)
-                    graph.edge_mat = torch.LongTensor(edges).transpose(0, 1) if edges else torch.zeros((2, 0), dtype=torch.long)
-                    graph.node_features = torch.FloatTensor(node_attribures[sets["graph2nodes"][graph_id]])
+                    x = torch.FloatTensor(node_attribures[graph2nodes[graph_id]])
                     if dataset == 'R52':
-                        graph.node_features = graph.node_features.unsqueeze(-1)
+                        x = x.unsqueeze(-1)
 
-                    g_list.append(graph)
+                    data = Data(x=x, edge_index=edge_index, y=torch.tensor([label], dtype=torch.long))
+                    pyg_list.append(data)
 
-        print(f"# data: {len(g_list)}\n")
-        return g_list, None, None
+        print("# data: %d" % len(pyg_list), "\n")
+        return pyg_list, None, None
+
+    elif dataset == 'ogbg-ppa':
+        from ogb.graphproppred import GraphPropPredDataset
+        ogb_dataset = GraphPropPredDataset(name=dataset)
+
+        pyg_list = []
+        for i in range(len(ogb_dataset)):
+            graph, label = ogb_dataset[i]
+
+            edge_index = torch.LongTensor(graph['edge_index'])
+            x = torch.FloatTensor(graph['node_feat'])
+
+            data = Data(x=x, edge_index=edge_index, y=torch.tensor(label, dtype=torch.long))
+            pyg_list.append(data)
+
+        tagset = [i for i in range(37)]
+        return pyg_list, {i: i for i in range(37)}, tagset

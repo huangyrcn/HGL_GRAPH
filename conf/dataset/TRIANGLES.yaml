@@ -1,0 +1,5 @@
+# @package _global_
+
+dataset_name: TRIANGLES
+query_size: 15
+

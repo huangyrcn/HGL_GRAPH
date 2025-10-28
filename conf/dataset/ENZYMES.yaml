@@ -1,0 +1,9 @@
+# @package _global_
+
+dataset_name: ENZYMES
+pretrain_epochs: 1000
+patience: 50
+batch_size: 512
+num_episodes: 200
+adaptation_steps: 500
+

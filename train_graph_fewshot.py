@@ -1,16 +1,16 @@
 """
 Few-shot Graph Classification with Hyperbolic GRACE
-使用 OmegaConf 从 YAML 加载配置
+使用 Hydra 管理配置
 """
 import random
-import argparse
 from time import time
 
-from omegaconf import OmegaConf
+import hydra
+from omegaconf import DictConfig, OmegaConf
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.data import Data, Batch
+from torch_geometric.data import Batch
 from torch_geometric.loader import DataLoader
 
 from dataset import Dataset
@@ -24,10 +24,10 @@ def pretrain_grace(dataset, cfg, device):
     print(f"\n{'='*60}\nGRACE 预训练\n{'='*60}")
 
     train_loader = DataLoader(
-        [Data(x=g.node_features, edge_index=g.edge_mat) for g in dataset.train_graphs],
+        dataset.train_graphs,  # 直接使用 PyG Data 列表
         batch_size=cfg.batch_size, shuffle=True
     )
-    input_dim = dataset.train_graphs[0].node_features.shape[1]
+    input_dim = dataset.train_graphs[0].x.shape[1]
 
     curv_param = CurvatureParam(cfg.curvature, cfg.min_curvature, cfg.max_curvature,
                                 cfg.learnable_curvature).to(device)
@@ -45,7 +45,7 @@ def pretrain_grace(dataset, cfg, device):
 
     print(f"训练: {len(train_loader.dataset)} 图, {cfg.pretrain_epochs} epochs")
     start, best_loss, patience_counter = time(), 1e9, 0
-    patience = cfg.get('patience', 20)
+    patience = cfg.patience
 
     for epoch in range(1, cfg.pretrain_epochs + 1):
         grace.train()
@@ -79,19 +79,18 @@ def pretrain_grace(dataset, cfg, device):
 
 def meta_test_fewshot(gnn, curv_param, dataset, cfg, device):
     """Few-shot 评估"""
-    print(f"\n{'='*60}\nFew-shot: {dataset.test_classes_num}-way {cfg.K_shot}-shot, {len(dataset.test_episodes)} eps\n{'='*60}")
+    print(f"\n{'='*60}\nFew-shot: {dataset.test_classes_num}-way {cfg.K_shot}-shot, {len(dataset.eval_tasks)} eps\n{'='*60}")
 
     gnn.eval()
     all_acc = []
 
-    for ep, task in enumerate(dataset.test_episodes):
+    for ep, task in enumerate(dataset.eval_tasks):
         if not task['query_graphs']:
             continue
 
         # 提取图特征
         def get_emb(graphs):
-            batch = Batch.from_data_list([Data(x=g.node_features, edge_index=g.edge_mat)
-                                          for g in graphs]).to(device)
+            batch = Batch.from_data_list(graphs).to(device)  # 直接使用 PyG Data
             with torch.no_grad():
                 emb = gnn.forward_graph(batch.x, batch.edge_index, batch.batch, 'mean')
                 if cfg.hyperbolic_backbone:
@@ -125,35 +124,20 @@ def meta_test_fewshot(gnn, curv_param, dataset, cfg, device):
     return mean, std
 
 
-def main():
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def main(cfg: DictConfig):
     """主训练流程"""
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--config', type=str, default='./config_graph_fewshot.yaml')
-    parser.add_argument('--dataset_name', type=str, default='TRIANGLES')
-    parser.add_argument('--gpu_id', type=int, default=0)
-    parser.add_argument('--seed', type=int, default=42)
-    parser.add_argument('--do_pretrain', action='store_true', default=True)
-    parser.add_argument('--do_eval', action='store_true', default=True)
-    args = parser.parse_args()
-
-    # 加载配置
-    config = OmegaConf.load(args.config)
-    if args.dataset_name not in config:
-        raise ValueError(f"Dataset '{args.dataset_name}' not found in {args.config}")
-    cfg = config[args.dataset_name]
-
-    print(f"配置文件: {args.config}")
-    print(f"数据集: {args.dataset_name}")
+    print(OmegaConf.to_yaml(cfg))
 
     # Device
-    device = torch.device(f'cuda:{args.gpu_id}' if torch.cuda.is_available() else 'cpu')
+    device = torch.device(f'cuda:{cfg.gpu_id}' if torch.cuda.is_available() else 'cpu')
     print(f"设备: {device}")
 
     # 随机种子
-    random.seed(args.seed)
-    torch.manual_seed(args.seed)
+    random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
     if torch.cuda.is_available():
-        torch.cuda.manual_seed(args.seed)
+        torch.cuda.manual_seed(cfg.seed)
 
     # 构造 dataset args
     class DatasetArgs:
@@ -162,21 +146,19 @@ def main():
             self.K_shot = cfg.K_shot
             self.query_size = cfg.query_size
 
-    dataset_args = DatasetArgs(args.dataset_name, cfg)
-    dataset = Dataset(args.dataset_name, dataset_args)
+    dataset_args = DatasetArgs(cfg.dataset_name, cfg)
+    dataset = Dataset(cfg.dataset_name, dataset_args)
     print(f"\n训练图: {len(dataset.train_graphs)}")
-    print(f"测试图: {len(dataset.test_graphs)}")
-    print(f"训练类别: {len(dataset.train_classes)}")
-    print(f"测试类别: {len(dataset.test_classes)}")
+    print(f"测试类别: {dataset.test_classes_num}")
 
     # 阶段1: GRACE 预训练
-    if args.do_pretrain:
+    if cfg.do_pretrain:
         gnn, curv_param = pretrain_grace(dataset, cfg, device)
     else:
         raise NotImplementedError("暂不支持加载预训练模型，请运行 --do_pretrain")
 
     # 阶段2: Few-shot 评估
-    if args.do_eval:
+    if cfg.do_eval:
         meta_test_fewshot(gnn, curv_param, dataset, cfg, device)
 
 
