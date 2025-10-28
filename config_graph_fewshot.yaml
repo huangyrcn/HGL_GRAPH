@@ -1,0 +1,169 @@
+# Few-shot Graph Classification Configuration
+
+TRIANGLES:
+  gnn_type: 'GAT'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 100
+  patience: 20
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 100
+  adaptation_steps: 10
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 15
+
+ENZYMES:
+  gnn_type: 'HIN'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 1000
+  patience: 50
+  batch_size: 512
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 200
+  adaptation_steps: 500
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 10
+
+Reddit:
+  gnn_type: 'GAT'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 100
+  patience: 20
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 100
+  adaptation_steps: 10
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 10
+
+Letter_high:
+  gnn_type: 'GIN'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 500
+  patience: 100
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 100
+  adaptation_steps: 10
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 10
+
+R52:
+  gnn_type: 'GAT'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 100
+  patience: 20
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 100
+  adaptation_steps: 10
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 10
+
+COIL:
+  gnn_type: 'GAT'
+  num_layers: 3
+  hidden_dim: 128
+  proj_dim: 128
+  activation: 'relu'
+
+  hyperbolic_backbone: true
+  curvature: 1.0
+  min_curvature: 0.1
+  max_curvature: 5.0
+  learnable_curvature: true
+
+  pretrain_epochs: 100
+  patience: 20
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  drop_edge_rate: 0.2
+  drop_feature_rate: 0.1
+  tau: 0.5
+
+  num_episodes: 100
+  adaptation_steps: 10
+  lr_finetune: 0.01
+  K_shot: 5
+  query_size: 10

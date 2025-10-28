@@ -6,10 +6,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from torch_geometric.nn import GCNConv, GATConv, TransformerConv
+from torch_geometric.nn import GCNConv, GATConv, TransformerConv, GINConv
+from torch_geometric.nn import global_mean_pool, global_add_pool, global_max_pool
 from torch_geometric.nn.dense.linear import Linear
 
 from util import lorentz_expmap0, lorentz_logmap0, lorentz_recompute_time
+
 
 
 # =========================
@@ -176,6 +178,9 @@ class GNN(nn.Module):
                 base = GCNConv(in_c, out_c, add_self_loops=True, normalize=True)
             elif gnn_type == 'Transformer':
                 base = TransformerConv(in_c, out_c, heads=self.heads, dropout=dropout)
+            elif gnn_type == 'GIN':
+                mlp = nn.Sequential(Linear(in_c, out_c), nn.ReLU(), Linear(out_c, out_c))
+                base = GINConv(mlp, train_eps=True)
             else:
                 base = GATConv(in_c, out_c, heads=self.heads, concat=False, dropout=dropout)
 
@@ -201,6 +206,58 @@ class GNN(nn.Module):
             for i in range(self.L):
                 p = self.conv[i](p, edge_index)
             return p      # 超曲 (N, 1+d)
+
+    def forward_graph(self, x: Tensor, edge_index: Tensor, batch: Tensor, pooling: str = 'mean') -> Tensor:
+        """
+        图级别前向传播: 节点嵌入 -> 池化 -> 图嵌入
+        Args:
+            x: 节点特征 (N, d)
+            edge_index: 边索引 (2, E)
+            batch: 节点到图的映射 (N,)
+            pooling: 池化方式 'mean'/'sum'/'max'
+        Returns:
+            graph_emb: 欧氏 (num_graphs, out_dim) 或 双曲 (num_graphs, 1+out_dim)
+        """
+        if not self.hyperbolic:
+            h = x
+            for i in range(self.L - 1):
+                h = self.conv[i](h, edge_index)
+                if self._eu_act is not None:
+                    h = self._eu_act(h)
+            h = self.conv[-1](h, edge_index)
+            if pooling == 'mean':
+                return global_mean_pool(h, batch)
+            elif pooling == 'sum':
+                return global_add_pool(h, batch)
+            else:
+                return global_max_pool(h, batch)
+        else:
+            c = self.curv.get()
+            p = lorentz_expmap0(x, c)
+            for i in range(self.L):
+                p = self.conv[i](p, edge_index)
+            return self._hyperbolic_pool(p, batch, c, pooling)
+
+    def _hyperbolic_pool(self, p: Tensor, batch: Tensor, c: Tensor, pooling: str) -> Tensor:
+        """
+        双曲池化: 切空间平均后映回流形
+        Args:
+            p: 双曲点 (N, 1+d)
+            batch: 节点到图映射 (N,)
+            c: 曲率
+            pooling: 'mean'/'sum'/'max'
+        Returns:
+            (num_graphs, 1+d) 流形上的点
+        """
+        from torch_scatter import scatter
+        v = lorentz_logmap0(p, c)
+        if pooling == 'mean':
+            v_pool = scatter(v, batch, dim=0, reduce='mean')
+        elif pooling == 'sum':
+            v_pool = scatter(v, batch, dim=0, reduce='sum')
+        else:
+            v_pool = scatter(v, batch, dim=0, reduce='max')
+        return lorentz_expmap0(v_pool, c)
 
 
 # =================
@@ -237,6 +294,9 @@ class GNNLoRA(nn.Module):
                 base = GCNConv(in_c, out_c, add_self_loops=True, normalize=True)
             elif gnn_type == 'Transformer':
                 base = TransformerConv(in_c, out_c, heads=self.heads, dropout=dropout)
+            elif gnn_type == 'GIN':
+                mlp = nn.Sequential(Linear(in_c, out_c), nn.ReLU(), Linear(out_c, out_c))
+                base = GINConv(mlp, train_eps=True)
             else:
                 # Inject LoRA into GAT projections (Euclidean/hyperbolic wrapping handled by HyperbolicWrapper)
                 base = GATConv_lora(in_c, out_c, heads=self.heads, concat=False, dropout=dropout,
