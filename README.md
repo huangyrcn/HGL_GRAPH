@@ -1,5 +1,9 @@
 # HGL-Hyperbolic Graph LoRA
 
+> [!WARNING]
+> 本仓库已于 2026-08-20 归档。它是早期实验代码快照，没有形成经过完整基线、重复实验或
+> 统计检验支持的论文结论，不应被视为已验证的方法发布。
+
 ## Requirements
 ```
 python==3.11.5
